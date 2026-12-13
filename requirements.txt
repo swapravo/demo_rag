@@ -1,3 +1,4 @@
 openai==3.68.0
 python-dotenv==1.2.4
 chromadb==1.5.9
+scikit-learn==1.10.0
