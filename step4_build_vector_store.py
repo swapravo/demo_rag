@@ -1,14 +1,15 @@
 import os
-import pickle
 
-import faiss
-import numpy as np
+import chromadb
 from dotenv import load_dotenv
 from openai import OpenAI
 
 load_dotenv()
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+)
 
 with open("knowledge.txt", "r", encoding="utf-8") as f:
     text = f.read()
@@ -21,22 +22,29 @@ chunks = [
 ]
 
 response = client.embeddings.create(
-    model="text-embedding-3-small",
+    model="openai/text-embedding-3-small",
     input=chunks
 )
 
-embeddings = np.array(
-    [item.embedding for item in response.data],
-    dtype="float32"
+embeddings = [item.embedding for item in response.data]
+
+db = chromadb.PersistentClient(path="chroma_db")
+
+# Start fresh so re-running doesn't duplicate chunks
+if "knowledge" in [c.name for c in db.list_collections()]:
+    db.delete_collection("knowledge")
+
+collection = db.create_collection(
+    name="knowledge",
+    embedding_function=None,          # we supply OpenRouter embeddings ourselves
+    metadata={"hnsw:space": "l2"},    # same distance metric as the old FAISS IndexFlatL2
 )
 
-index = faiss.IndexFlatL2(embeddings.shape[1])
-index.add(embeddings)
-
-faiss.write_index(index, "knowledge.index")
-
-with open("chunks.pkl", "wb") as f:
-    pickle.dump(chunks, f)
+collection.add(
+    ids=[str(i) for i in range(len(chunks))],
+    documents=chunks,
+    embeddings=embeddings,
+)
 
 print("Vector database created.")
-print("Vectors stored:", index.ntotal)
+print("Vectors stored:", collection.count())

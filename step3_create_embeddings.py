@@ -5,7 +5,10 @@ from openai import OpenAI
 
 load_dotenv()
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+)
 
 with open("knowledge.txt", "r", encoding="utf-8") as f:
     text = f.read()
@@ -18,7 +21,7 @@ chunks = [
 ]
 
 response = client.embeddings.create(
-    model="text-embedding-3-small",
+    model="openai/text-embedding-3-small",
     input=chunks
 )
 
@@ -27,4 +30,4 @@ embeddings = [item.embedding for item in response.data]
 print("Embedding dimension:", len(embeddings[0]))
 print("Number of embeddings:", len(embeddings))
 print("First 10 values of first embedding:")
-print(embeddings[0][:10])
+print(embeddings[0][:1535])

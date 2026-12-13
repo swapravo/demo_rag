@@ -1,37 +1,36 @@
 import os
-import pickle
 
-import faiss
-import numpy as np
+import chromadb
 from dotenv import load_dotenv
 from openai import OpenAI
 
 load_dotenv()
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+)
 
-index = faiss.read_index("knowledge.index")
-
-with open("chunks.pkl", "rb") as f:
-    chunks = pickle.load(f)
+db = chromadb.PersistentClient(path="chroma_db")
+collection = db.get_collection("knowledge", embedding_function=None)
 
 question = input("Question: ")
 
 response = client.embeddings.create(
-    model="text-embedding-3-small",
+    model="openai/text-embedding-3-small",
     input=question
 )
 
-query = np.array(
-    [response.data[0].embedding],
-    dtype="float32"
+results = collection.query(
+    query_embeddings=[response.data[0].embedding],
+    n_results=3
 )
 
-distances, indices = index.search(query, 3)
+retrieved = results["documents"][0]
 
 print("\nRetrieved Chunks\n")
 
-for i in indices[0]:
+for chunk in retrieved:
     print("-" * 50)
-    print(chunks[i])
+    print(chunk)
 

@@ -17,14 +17,16 @@ import re
 import textwrap
 from datetime import datetime
 
-import faiss
-import numpy as np
+import chromadb
 from dotenv import load_dotenv
 from openai import OpenAI
 
 load_dotenv()
 
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=os.getenv("OPENROUTER_API_KEY"),
+)
 
 # ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -32,9 +34,9 @@ CHUNK_SIZES      = [125, 150, 175, 250]
 KNOWLEDGE_FILE   = "knowledge.txt"
 GOLDEN_FILE      = "golden.txt"
 RESULTS_FILE     = "eval_results.json"
-EMBED_MODEL      = "text-embedding-3-small"
-ANSWER_MODEL     = "gpt-4.1-mini"
-JUDGE_MODEL      = "gpt-4.1-mini"
+EMBED_MODEL      = "openai/text-embedding-3-small"
+ANSWER_MODEL     = "openai/gpt-4.1-mini"
+JUDGE_MODEL      = "openai/gpt-4.1-mini"
 TOP_K            = 3          # chunks retrieved per question (matches step5/step6)
 
 
@@ -122,32 +124,44 @@ def parse_golden(path: str) -> list[dict]:
     return questions
 
 
-# ─── 2. Build In-Memory FAISS Index ───────────────────────────────────────────
+# ─── 2. Build In-Memory ChromaDB Collection ──────────────────────────────────
 
-def build_index(chunks: list[str]) -> tuple:
-    """Embed chunks and return (faiss_index, embeddings_array)."""
+chroma = chromadb.EphemeralClient()   # in-memory; nothing written to disk
+
+
+def build_index(chunks: list[str]) -> chromadb.Collection:
+    """Embed chunks and return an in-memory ChromaDB collection holding them."""
     response = client.embeddings.create(model=EMBED_MODEL, input=chunks)
-    embeddings = np.array(
-        [item.embedding for item in response.data], dtype="float32"
+    embeddings = [item.embedding for item in response.data]
+
+    name = f"eval_{len(chunks)}"
+    if name in [c.name for c in chroma.list_collections()]:
+        chroma.delete_collection(name)
+    collection = chroma.create_collection(
+        name=name,
+        embedding_function=None,          # embeddings come from OpenRouter
+        metadata={"hnsw:space": "l2"},    # same metric as the old FAISS IndexFlatL2
     )
-    index = faiss.IndexFlatL2(embeddings.shape[1])
-    index.add(embeddings)
-    return index, embeddings
+    collection.add(
+        ids=[str(i) for i in range(len(chunks))],
+        documents=chunks,
+        embeddings=embeddings,
+    )
+    return collection
 
 
 # ─── 3. Retrieve & Answer ─────────────────────────────────────────────────────
 
 def retrieve_and_answer(
     question: str,
-    index: faiss.IndexFlatL2,
-    chunks: list[str],
+    collection: chromadb.Collection,
 ) -> tuple[str, list[str]]:
     """Retrieve top-k chunks and generate an answer (mirrors step6_generate_answer.py)."""
     q_resp = client.embeddings.create(model=EMBED_MODEL, input=question)
-    q_vec  = np.array([q_resp.data[0].embedding], dtype="float32")
-
-    distances, indices = index.search(q_vec, TOP_K)
-    retrieved = [chunks[i] for i in indices[0] if i < len(chunks)]
+    results = collection.query(
+        query_embeddings=[q_resp.data[0].embedding], n_results=TOP_K
+    )
+    retrieved = results["documents"][0]
 
     context = "\n\n".join(retrieved)
     prompt  = f"""Answer ONLY using the information below.
@@ -370,15 +384,15 @@ def main():
 
         # 7b. Embed & index
         print(f"  Embedding {len(chunks)} chunks...")
-        index, _ = build_index(chunks)
-        print(f"  Index built ({index.ntotal} vectors)")
+        collection = build_index(chunks)
+        print(f"  Index built ({collection.count()} vectors)")
 
         # 7c. Evaluate each question
         results = []
         for qi, qa in enumerate(golden, 1):
             print(f"  [{qi:>2}/{len(golden)}] {qa['id']}  {qa['question'][:55].replace(chr(10),' ')}...")
 
-            generated, retrieved = retrieve_and_answer(qa["question"], index, chunks)
+            generated, retrieved = retrieve_and_answer(qa["question"], collection)
             verdict = judge(qa["question"], qa["expected_answer"], generated)
 
             icon = {"PASS": "v", "PARTIAL": "~", "FAIL": "x"}.get(verdict, "?")
